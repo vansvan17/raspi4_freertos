@@ -97,6 +97,12 @@ static void pm_watchdog_arm(uint32_t ticks)
 void pm_watchdog_start(uint32_t seconds)
 {
     if (seconds > PM_WDOG_MAX_SECONDS) seconds = PM_WDOG_MAX_SECONDS;
+    /*
+     * Boot partition 0 on the next reset, whatever causes it. Without this a
+     * watchdog timeout (a hang or a starved reporter) boots tryboot.txt again
+     * and the board loops in this image (benchmark-baseline, 9 Nov 2026).
+     */
+    PM_RSTS = PM_PASSWORD | (PM_RSTS & 0x00FFFFFFU & ~PM_RSTS_PARTITION_MASK);
     pm_watchdog_arm(seconds << 16);
 }
 
@@ -163,6 +169,8 @@ static void __attribute__((unused)) clear_tryboot_flag(void)
 
 void pm_watchdog_reset_now(void)
 {
+    /* No interrupt or context switch between here and the reset. */
+    __asm volatile ("msr daifset, #0xf" ::: "memory");
 #if RAMLOG_CLEAR_TRYBOOT_FLAG
     clear_tryboot_flag();
 #endif

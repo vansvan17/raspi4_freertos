@@ -33,20 +33,23 @@ GIT_DIRTY := $(shell git status --porcelain --untracked-files=no 2>/dev/null | g
 
 .PHONY: benchmark-baseline benchmark-ceiling benchmark-priority benchmark-threshold benchmark-suspend threshold-semantics ready-queue-test multicore-smoke ram-persist-test interference-test led-probe
 
+# Benchmarks run with caches on (see BENCH_CACHED in src/main.c).
+BENCH_FLAGS = EXTRA_OBJS="build/mmu.o" EXTRA_CFLAGS="-DBENCH_CACHED=1"
+
 benchmark-baseline:
-	$(MAKE) clean all BENCHMARK_MODE=0
+	$(MAKE) clean all BENCHMARK_MODE=0 $(BENCH_FLAGS)
 
 benchmark-ceiling:
-	$(MAKE) clean all BENCHMARK_MODE=1
+	$(MAKE) clean all BENCHMARK_MODE=1 $(BENCH_FLAGS)
 
 # Compatibility alias retained for earlier experiment notes.
 benchmark-priority: benchmark-ceiling
 
 benchmark-threshold:
-	$(MAKE) clean all BENCHMARK_MODE=2
+	$(MAKE) clean all BENCHMARK_MODE=2 $(BENCH_FLAGS)
 
 benchmark-suspend:
-	$(MAKE) clean all BENCHMARK_MODE=3
+	$(MAKE) clean all BENCHMARK_MODE=3 $(BENCH_FLAGS)
 
 threshold-semantics:
 	$(MAKE) clean all MAIN_SOURCE=threshold_semantics

@@ -20,6 +20,9 @@ FIELDS = (
     "switches",
     "missed",
 )
+# Added 4 Dec 2026 (absolute-tick build). Optional so older logs still parse.
+# From that build on, the *_max_us fields are per report, not since boot.
+EXTRA_FIELDS = ("intf_max_us", "intf_avg_us", "preempts")
 FIELD_PATTERN = re.compile(r"([a-z_]+)=0x([0-9a-fA-F]+)")
 
 
@@ -46,6 +49,13 @@ def summarize(path: Path, warmup: int) -> dict[str, str | int]:
 
     first = samples[0]
     last = samples[-1]
+    extra: dict[str, int] = {}
+    if all(f in last for f in EXTRA_FIELDS):
+        extra = {
+            "interferer_response_max_us": max(s.get("intf_max_us", 0) for s in samples),
+            "interferer_response_final_avg_us": last["intf_avg_us"],
+            "controller_preemptions": last["preempts"] - first["preempts"],
+        }
     return {
         "log": str(path),
         "mode": next(iter(modes)),
@@ -57,6 +67,7 @@ def summarize(path: Path, warmup: int) -> dict[str, str | int]:
         "interference_jobs": last["interference"] - first["interference"],
         "context_switches": last["switches"] - first["switches"],
         "missed_deadlines": last["missed"] - first["missed"],
+        **extra,
     }
 
 
@@ -79,7 +90,8 @@ def main() -> int:
 
     stream = args.output.open("w", newline="", encoding="utf-8") if args.output else sys.stdout
     try:
-        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        fields = list(dict.fromkeys(k for row in rows for k in row))
+        writer = csv.DictWriter(stream, fieldnames=fields, restval="")
         writer.writeheader()
         writer.writerows(rows)
     finally:
