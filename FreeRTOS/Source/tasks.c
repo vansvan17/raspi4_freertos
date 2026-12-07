@@ -390,6 +390,79 @@ the errno of the currently running task. */
 PRIVILEGED_DATA static volatile UBaseType_t uxCurrentNumberOfTasks 	= ( UBaseType_t ) 0U;
 PRIVILEGED_DATA static volatile TickType_t xTickCount 				= ( TickType_t ) configINITIAL_TICK_COUNT;
 PRIVILEGED_DATA static volatile UBaseType_t uxTopReadyPriority 		= tskIDLE_PRIORITY;
+
+#if ( configUSE_PREEMPTION_THRESHOLDS == 1 )
+	/* Tasks with a raised threshold that were preempted while still ready,
+	most recent last.  A task with a threshold above its priority may only be
+	displaced by a task above that threshold, and when that task blocks the
+	preempted task must resume before any ready task at or below its
+	threshold.  Selecting purely by priority broke this: after a priority-6
+	task preempted a priority-3 task with threshold 4, a ready priority-4 task
+	ran next (measured on the Pi 4, 7 Dec 2026).  Each preempted task has a
+	higher preemption level than the one below it, so the depth is bounded by
+	configMAX_PRIORITIES. */
+	PRIVILEGED_DATA static TCB_t * pxThresholdPreempted[ configMAX_PRIORITIES ];
+	PRIVILEGED_DATA static UBaseType_t uxThresholdPreemptedCount = ( UBaseType_t ) 0U;
+
+	/* Record pxTCB as preempted unless it is already the most recent entry. */
+	static void prvThresholdNotePreempted( TCB_t *pxTCB )
+	{
+		if( ( uxThresholdPreemptedCount > ( UBaseType_t ) 0U ) &&
+			( pxThresholdPreempted[ uxThresholdPreemptedCount - 1U ] == pxTCB ) )
+		{
+			return;
+		}
+		if( uxThresholdPreemptedCount < ( UBaseType_t ) configMAX_PRIORITIES )
+		{
+			pxThresholdPreempted[ uxThresholdPreemptedCount ] = pxTCB;
+			uxThresholdPreemptedCount++;
+		}
+	}
+
+	#if ( INCLUDE_vTaskDelete == 1 )
+	/* Drop pxTCB wherever it is in the record (used when a task is deleted). */
+	static void prvThresholdForget( TCB_t const *pxTCB )
+	{
+	UBaseType_t uxRead, uxWrite = 0U;
+
+		for( uxRead = 0U; uxRead < uxThresholdPreemptedCount; uxRead++ )
+		{
+			if( pxThresholdPreempted[ uxRead ] != pxTCB )
+			{
+				pxThresholdPreempted[ uxWrite++ ] = pxThresholdPreempted[ uxRead ];
+			}
+		}
+		uxThresholdPreemptedCount = uxWrite;
+	}
+	#endif /* INCLUDE_vTaskDelete */
+
+	/* After the normal priority-based choice: if the most recently preempted
+	threshold task is still ready and the chosen task is not above its
+	threshold, resume the preempted task instead.  Entries that are no longer
+	ready (they blocked or were suspended) are discarded. */
+	static void prvThresholdResumePreempted( void )
+	{
+	TCB_t *pxTop;
+
+		while( uxThresholdPreemptedCount > ( UBaseType_t ) 0U )
+		{
+			pxTop = pxThresholdPreempted[ uxThresholdPreemptedCount - 1U ];
+
+			if( listIS_CONTAINED_WITHIN( &( pxReadyTasksLists[ pxTop->uxPriority ] ), &( pxTop->xStateListItem ) ) == pdFALSE )
+			{
+				uxThresholdPreemptedCount--;
+				continue;
+			}
+
+			if( pxCurrentTCB->uxPriority <= pxTop->uxPreemptionThreshold )
+			{
+				pxCurrentTCB = pxTop;
+				uxThresholdPreemptedCount--;
+			}
+			break;
+		}
+	}
+#endif /* configUSE_PREEMPTION_THRESHOLDS */
 PRIVILEGED_DATA static volatile BaseType_t xSchedulerRunning 		= pdFALSE;
 PRIVILEGED_DATA static volatile TickType_t xPendedTicks 			= ( TickType_t ) 0U;
 PRIVILEGED_DATA static volatile BaseType_t xYieldPending 			= pdFALSE;
@@ -1203,6 +1276,12 @@ static void prvAddNewTaskToReadyList( TCB_t *pxNewTCB )
 			{
 				mtCOVERAGE_TEST_MARKER();
 			}
+
+			#if ( configUSE_PREEMPTION_THRESHOLDS == 1 )
+			{
+				prvThresholdForget( pxTCB );
+			}
+			#endif
 
 			/* Is the task waiting on an event also? */
 			if( listLIST_ITEM_CONTAINER( &( pxTCB->xEventListItem ) ) != NULL )
@@ -3134,9 +3213,27 @@ void vTaskSwitchContext( void )
 		}
 		#endif
 
+		#if ( configUSE_PREEMPTION_THRESHOLDS == 1 )
+		{
+			/* Leaving the CPU while still ready, with a raised threshold:
+			this task was preempted mid-job and must be resumed first. */
+			if( ( pxCurrentTCB->uxPreemptionThreshold > pxCurrentTCB->uxPriority ) &&
+				( listIS_CONTAINED_WITHIN( &( pxReadyTasksLists[ pxCurrentTCB->uxPriority ] ), &( pxCurrentTCB->xStateListItem ) ) != pdFALSE ) )
+			{
+				prvThresholdNotePreempted( pxCurrentTCB );
+			}
+		}
+		#endif
+
 		/* Select a new task to run using either the generic C or port
 		optimised asm code. */
 		taskSELECT_HIGHEST_PRIORITY_TASK(); /*lint !e9079 void * is used as this macro is used with timers and co-routines too.  Alignment is known to be fine as the type of the pointer stored and retrieved is the same. */
+
+		#if ( configUSE_PREEMPTION_THRESHOLDS == 1 )
+		{
+			prvThresholdResumePreempted();
+		}
+		#endif
 		traceTASK_SWITCHED_IN();
 
 		/* After the new task is switched in, update the global errno. */
